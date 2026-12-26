@@ -22,7 +22,9 @@ verified Informatica PowerCenter `10.4.1` mapping.
 ├── README.md
 ├── .agents/skills/stm-to-infa-xml/
 │   ├── SKILL.md
-│   └── scripts/sync_stm_edits.py
+│   └── scripts/
+│       ├── sync_stm_edits.py
+│       └── stm_to_xml.py
 ├── schemas/stm.schema.json
 └── mappings/
     └── <INFA_FOLDER>/
@@ -55,13 +57,19 @@ Always run the sync check **first** before generating XML:
 ```cmd
 python "<skill_dir>\scripts\sync_stm_edits.py" --dir "<mapping_dir>"
 ```
-- `--source auto` (default) compares file modification timestamps (`mtime`) of `STM_*.xlsx`, `field_mapping.csv`, and `stm.yaml`, picks the newest human-edited file, prints `[ADDED]` / `[MODIFIED]` / `[REMOVED]` / `[TRANSFORM]` diffs, and updates `stm.yaml` (and `field_mapping.csv` if synced from `.xlsx`).
+- `--source auto` (default) compares file modification timestamps (`mtime`) of `STM_*.xlsx`, `field_mapping.csv`, and `stm.yaml`, picks the newest human-edited file, prints `[ADDED]` / `[MODIFIED]` / `[REMOVED]` / `[SOURCE *]` / `[TARGET *]` / `[TRANSFORM *]` / `[PORT *]` / `[CONNECTOR *]` diffs, and updates `stm.yaml` (and `field_mapping.csv` if synced from `.xlsx`).
+- For Excel syncs, every **present** sheet (`Sources`, `Targets`, `Field Mapping`, `Transformations`, `Connectors`) is applied using **full replace** semantics (items removed from Excel are removed from `stm.yaml`). Semicolon-separated `Key Attributes` (`Filter Condition=...; Join Type=...; Join Condition=...; Lookup Table=...; Lookup Condition=...; Associated Source=...`) are parsed dynamically into `snake_case` attributes, and `mapping.instances` is rebuilt automatically whenever topology changes.
+- Empty sheets / 0-row CSVs are rejected/skipped by default unless `--allow-empty` is passed.
 - Pass `--source xlsx` or `--source csv` to force syncing from a specific file, or `--dry-run` to preview the diff first.
-- If a human added/removed a transformation hop (e.g., changed `DIRECT_MOVE` to `EXPRESSION` or `FILTER` or added a new column in `field_mapping.csv`), also inspect `stm.yaml` (`mapping.transformations`, `mapping.instances`, `mapping.connectors`) and wire any new ports/instances cleanly, then update `STM.md` (including its Mermaid `flowchart LR` diagram) and `STM_<mapping>.xlsx` (if edits came from `.csv` or `stm.yaml`) so all views match.
+- Update `STM.md` (including its Mermaid `flowchart LR` diagram) and `STM_<mapping>.xlsx` (if edits came from `.csv` or `stm.yaml`) so all views match.
 - Validate `stm.yaml` against `schemas/stm.schema.json`.
 
 ### 2. Generate PowerCenter `10.4.1` XML (`artifacts/`)
-Build `<mapping>.xml` and `import_control.xml` from `stm.yaml` following these **verified PowerCenter `10.4.1` DTD rules**:
+Run the automated generator script:
+```cmd
+python "<skill_dir>\scripts\stm_to_xml.py" --dir "<mapping_dir>"
+```
+This emits `<mapping>.xml` and `import_control.xml` covering multiple `Source Qualifier`s, `Expression`, `Filter`, `Joiner`, `Lookup Procedure`, and generic transformation fallbacks, auto-generates sequential `<INSTANCE>` elements, validates connector referential integrity, and enforces these **verified PowerCenter `10.4.1` DTD rules**:
 - Use repository metadata `REPOSITORY_VERSION="188.97"`, `VERSION="188"`, `CODEPAGE="UTF-8"`, `DATABASETYPE="Oracle"` (or match target repo).
 - **Absolute `SYSTEM` DTD paths** (relative filenames fail unless `pmrep` runs from `server\bin`):
   - `<!DOCTYPE POWERMART SYSTEM "D:/Informatica/10.4.0/server/bin/powrmart.dtd">`

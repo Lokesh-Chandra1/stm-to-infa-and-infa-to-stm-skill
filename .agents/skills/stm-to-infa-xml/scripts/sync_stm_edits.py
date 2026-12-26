@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """
 Detect and sync human edits made in STM_<mapping>.xlsx or field_mapping.csv
-back into stm.yaml (and keep companion STM.md / .csv / .xlsx files synced).
+back into stm.yaml (and keep field_mapping.csv synced from .xlsx).
+
+Supports dynamic full-replace syncing across Excel sheets when present:
+  - Field Mapping
+  - Sources
+  - Targets
+  - Transformations (including new transformations, new ports, and Key Attributes)
+  - Connectors
+And automatically rebuilds mapping.instances whenever topology changes.
 
 Usage:
     python sync_stm_edits.py --dir path/to/mapping_dir
@@ -18,9 +26,15 @@ import re
 import sys
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import openpyxl
 import yaml
+
+_ATTR_KEY_ALIASES = {
+    "associated_source": "associated_source_instance",
+    "associated_source_instance": "associated_source_instance",
+}
 
 
 def safe_int(val, default: int = 0, min_value: int | None = 0) -> int:
@@ -48,6 +62,63 @@ def as_bool_yes(val, default: bool = True) -> bool:
     if isinstance(val, bool):
         return val
     return str(val).strip().upper() in ("YES", "TRUE", "1", "Y")
+
+
+def _to_snake_key(raw: str) -> str:
+    key = re.sub(r"[^a-zA-Z0-9]+", "_", raw.strip()).strip("_").lower()
+    return _ATTR_KEY_ALIASES.get(key, key)
+
+
+def parse_key_attributes(raw: Any) -> dict[str, str]:
+    """Parse semicolon-separated 'Key=Value' pairs into snake_case dict entries."""
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    attrs: dict[str, str] = {}
+    for segment in text.split(";"):
+        segment = segment.strip()
+        if not segment or "=" not in segment:
+            continue
+        k, v = segment.split("=", 1)
+        sk = _to_snake_key(k)
+        if sk:
+            attrs[sk] = v.strip()
+    return attrs
+
+
+def _default_flat_file_options(skip_rows: int = 0) -> dict[str, Any]:
+    return {
+        "codepage": "MS1252",
+        "delimited": True,
+        "delimiter": ",",
+        "consecutive_delimiters_as_one": False,
+        "quote_character": "NONE",
+        "escape_character": "",
+        "skip_rows": skip_rows,
+        "strip_trailing_blanks": False,
+        "null_char_type": "ASCII",
+        "null_character": "*",
+        "pad_bytes": 1,
+        "row_delimiter": "0",
+    }
+
+
+def _default_source_table_attrs() -> dict[str, Any]:
+    return {
+        "datetime_format": "A  19 mm/dd/yyyy hh24:mi:ss",
+        "thousand_separator": "None",
+        "decimal_separator": ".",
+        "add_currently_processed_filename_port": False,
+    }
+
+
+def _default_target_table_attrs() -> dict[str, Any]:
+    return {
+        "datetime_format": "A  19 mm/dd/yyyy hh24:mi:ss",
+        "thousand_separator": "None",
+        "decimal_separator": ".",
+        "line_endings": "System default",
+    }
 
 
 def find_xlsx(mapping_dir: Path, mapping_name: str) -> Path | None:
@@ -120,7 +191,15 @@ def read_xlsx_data(xlsx_path: Path) -> dict:
         wb = openpyxl.load_workbook(xlsx_path, data_only=True)
     except (zipfile.BadZipFile, OSError, ValueError) as exc:
         raise ValueError(f"Cannot read Excel workbook '{xlsx_path.name}': {exc}") from exc
-    result: dict = {"field_mappings": [], "targets": {}, "sources": {}, "transformations": {}}
+
+    result: dict[str, Any] = {
+        "field_mappings": [],
+        "sources": {},
+        "targets": {},
+        "transformations": {},
+        "connectors": [],
+        "present_sheets": set(wb.sheetnames),
+    }
 
     if "Field Mapping" in wb.sheetnames:
         ws = wb["Field Mapping"]
@@ -155,6 +234,43 @@ def read_xlsx_data(xlsx_path: Path) -> dict:
                     }
                 )
 
+    if "Sources" in wb.sheetnames:
+        ws = wb["Sources"]
+        raw_rows = list(ws.iter_rows(values_only=True))
+        if raw_rows:
+            headers = [str(h or "").strip().lower() for h in raw_rows[0]]
+            idx, cell = _make_cell_getter(headers)
+            has_src = ("source name" in idx) or ("source_name" in idx)
+            has_fld = ("field name" in idx) or ("field_name" in idx)
+            if not (has_src and has_fld):
+                raise ValueError("Sources sheet missing required headers ('Source Name' and 'Field Name').")
+            for row in raw_rows[1:]:
+                if not any(row):
+                    continue
+                s_name = str(cell(row, "source name", "source_name") or "").strip()
+                f_name = str(cell(row, "field name", "field_name") or "").strip()
+                if s_name and f_name:
+                    s_entry = result["sources"].setdefault(
+                        s_name,
+                        {
+                            "name": s_name,
+                            "database_type": str(cell(row, "database type", "database_type") or "Flat File").strip() or "Flat File",
+                            "fields": [],
+                        },
+                    )
+                    prec = safe_int(cell(row, "precision"))
+                    s_entry["fields"].append(
+                        {
+                            "field_number": safe_int(cell(row, "field #", "field_number", default=0), len(s_entry["fields"]) + 1),
+                            "name": f_name,
+                            "datatype": str(cell(row, "datatype") or "").strip(),
+                            "precision": prec,
+                            "scale": safe_int(cell(row, "scale")),
+                            "nullable": as_bool_yes(cell(row, "nullable"), True),
+                            "key_type": str(cell(row, "key type", "key_type") or "NOT A KEY").strip(),
+                        }
+                    )
+
     if "Targets" in wb.sheetnames:
         ws = wb["Targets"]
         raw_rows = list(ws.iter_rows(values_only=True))
@@ -171,8 +287,16 @@ def read_xlsx_data(xlsx_path: Path) -> dict:
                 t_name = str(cell(row, "target name", "target_name") or "").strip()
                 f_name = str(cell(row, "field name", "field_name") or "").strip()
                 if t_name and f_name:
-                    result["targets"].setdefault(t_name, {})[f_name] = {
-                        "field_number": safe_int(cell(row, "field #", "field_number", default=0), 0),
+                    t_entry = result["targets"].setdefault(
+                        t_name,
+                        {
+                            "name": t_name,
+                            "database_type": str(cell(row, "database type", "database_type") or "Flat File").strip() or "Flat File",
+                            "fields": {},
+                        },
+                    )
+                    t_entry["fields"][f_name] = {
+                        "field_number": safe_int(cell(row, "field #", "field_number", default=0), len(t_entry["fields"]) + 1),
                         "name": f_name,
                         "datatype": str(cell(row, "datatype") or "").strip(),
                         "precision": safe_int(cell(row, "precision")),
@@ -197,7 +321,21 @@ def read_xlsx_data(xlsx_path: Path) -> dict:
                 tr_name = str(cell(row, "transformation") or "").strip()
                 p_name = str(cell(row, "port name", "port_name") or "").strip()
                 if tr_name and p_name:
-                    result["transformations"].setdefault(tr_name, {})[p_name] = {
+                    tr_entry = result["transformations"].setdefault(
+                        tr_name,
+                        {
+                            "name": tr_name,
+                            "type": str(cell(row, "type") or "").strip(),
+                            "reusable": as_bool_yes(cell(row, "reusable"), False),
+                            "attributes": {},
+                            "ports": {},
+                        },
+                    )
+                    if not tr_entry["type"]:
+                        tr_entry["type"] = str(cell(row, "type") or "").strip()
+                    tr_entry["attributes"].update(parse_key_attributes(cell(row, "key attributes", "key_attributes")))
+                    tr_entry["ports"][p_name] = {
+                        "name": p_name,
                         "port_type": str(cell(row, "port type", "port_type") or "").strip(),
                         "datatype": str(cell(row, "datatype") or "").strip(),
                         "precision": safe_int(cell(row, "precision")),
@@ -206,11 +344,97 @@ def read_xlsx_data(xlsx_path: Path) -> dict:
                         "default_value": str(cell(row, "default value", "default_value") or "").strip(),
                     }
 
+    if "Connectors" in wb.sheetnames:
+        ws = wb["Connectors"]
+        raw_rows = list(ws.iter_rows(values_only=True))
+        if raw_rows:
+            headers = [str(h or "").strip().lower() for h in raw_rows[0]]
+            idx, cell = _make_cell_getter(headers)
+            has_from = ("from instance" in idx) or ("from_instance" in idx)
+            has_to = ("to instance" in idx) or ("to_instance" in idx)
+            if not (has_from and has_to):
+                raise ValueError("Connectors sheet missing required headers ('From Instance' and 'To Instance').")
+            for row in raw_rows[1:]:
+                if not any(row):
+                    continue
+                fi = str(cell(row, "from instance", "from_instance") or "").strip()
+                ff = str(cell(row, "from field", "from_field") or "").strip()
+                ti = str(cell(row, "to instance", "to_instance") or "").strip()
+                tf = str(cell(row, "to field", "to_field") or "").strip()
+                if fi and ti:
+                    result["connectors"].append(
+                        {"from_instance": fi, "from_field": ff, "to_instance": ti, "to_field": tf}
+                    )
+
     return result
 
 
-def diff_and_apply(stm: dict, edited_rows: list[dict], xlsx_extra: dict | None = None) -> list[str]:
+def rebuild_instances(stm: dict[str, Any]) -> list[dict[str, Any]]:
+    """Deterministically build mapping.instances from targets, sources, and transformations."""
+    existing_by_name = {i.get("name"): i for i in stm.get("mapping", {}).get("instances", []) if i.get("name")}
+    instances: list[dict[str, Any]] = []
+    next_id = 1
+
+    for tgt in stm.get("targets", []):
+        name = tgt.get("name", "")
+        if not name:
+            continue
+        instances.append(
+            {
+                "instance_id": next_id,
+                "name": name,
+                "type": "TARGET",
+                "transformation_type": "Target Definition",
+            }
+        )
+        next_id += 1
+
+    for src in stm.get("sources", []):
+        name = src.get("name", "")
+        if not name:
+            continue
+        dbd = src.get("dbd_name") or ("FlatFile" if src.get("database_type", "Flat File") == "Flat File" else src.get("database_type", ""))
+        instances.append(
+            {
+                "instance_id": next_id,
+                "name": name,
+                "type": "SOURCE",
+                "transformation_type": "Source Definition",
+                "dbd_name": dbd,
+            }
+        )
+        next_id += 1
+
+    for tr in stm.get("mapping", {}).get("transformations", []):
+        name = tr.get("name", "")
+        if not name:
+            continue
+        inst: dict[str, Any] = {
+            "instance_id": next_id,
+            "name": name,
+            "type": "TRANSFORMATION",
+            "transformation_type": tr.get("type", ""),
+        }
+        assoc = tr.get("associated_source_instance") or existing_by_name.get(name, {}).get("associated_source_instance")
+        if assoc:
+            inst["associated_source_instance"] = assoc
+        instances.append(inst)
+        next_id += 1
+
+    return instances
+
+
+def diff_and_apply(
+    stm: dict,
+    edited_rows: list[dict],
+    xlsx_extra: dict | None = None,
+    allow_empty: bool = False,
+) -> list[str]:
     changes: list[str] = []
+    present_sheets = xlsx_extra.get("present_sheets", set()) if xlsx_extra else set()
+    topology_changed = False
+
+    # 1. Field Mapping diff & replace
     old_by_id = {r.get("rule_id"): r for r in stm.get("field_mappings", [])}
     seen_ids: set[str] = set()
     new_fms: list[dict] = []
@@ -288,59 +512,251 @@ def diff_and_apply(stm: dict, edited_rows: list[dict], xlsx_extra: dict | None =
 
     stm["field_mappings"] = new_fms
 
-    # Sync target fields into stm["targets"]
-    tgt_fields_by_obj: dict[str, list[dict]] = {}
-    for fm in new_fms:
-        t = fm["target"]
-        if t["object"] and t["field"]:
-            lst = tgt_fields_by_obj.setdefault(t["object"], [])
-            if not any(x["name"] == t["field"] for x in lst):
-                lst.append(
-                    {
-                        "field_number": len(lst) + 1,
-                        "name": t["field"],
-                        "datatype": t["datatype"],
-                        "precision": t["precision"],
-                        "scale": t["scale"],
-                        "nullable": t["nullable"],
-                        "key_type": "NOT A KEY",
-                    }
-                )
-    for tgt_def in stm.get("targets", []):
-        tname = tgt_def.get("name", "")
-        if tname in tgt_fields_by_obj:
-            old_fields_map = {f["name"]: f for f in tgt_def.get("fields", [])}
-            for f in tgt_fields_by_obj[tname]:
-                old_f = old_fields_map.get(f["name"])
-                if old_f:
-                    f["key_type"] = old_f.get("key_type", "NOT A KEY")
-                if xlsx_extra and tname in xlsx_extra.get("targets", {}) and f["name"] in xlsx_extra["targets"][tname]:
-                    xt = xlsx_extra["targets"][tname][f["name"]]
-                    if xt["datatype"]:
-                        for attr in ("datatype", "precision", "scale", "nullable", "key_type"):
-                            new_val = xt[attr] or f[attr] if attr == "key_type" else xt[attr]
-                            old_val = old_f.get(attr) if old_f else f.get(attr)
-                            if str(old_val if old_val is not None else "") != str(new_val if new_val is not None else ""):
-                                changes.append(f"[TARGET] {tname}.{f['name']} ({attr}): {old_val!r} -> {new_val!r}")
-                            f[attr] = new_val
-            tgt_def["fields"] = tgt_fields_by_obj[tname]
+    # 2. Sources full replace (when Sources tab is present and non-empty or allow_empty)
+    if xlsx_extra and "Sources" in present_sheets and (xlsx_extra["sources"] or allow_empty):
+        old_sources = {s.get("name", ""): s for s in stm.get("sources", [])}
+        new_sources: list[dict[str, Any]] = []
+        for idx_s, (sname, sdata) in enumerate(xlsx_extra["sources"].items(), start=1):
+            old_s = old_sources.get(sname)
+            if old_s is None:
+                changes.append(f"[SOURCE ADDED] {sname} ({len(sdata['fields'])} fields)")
+                topology_changed = True
+                src_obj: dict[str, Any] = {
+                    "id": f"SRC_{idx_s}",
+                    "name": sname,
+                    "dbd_name": "FlatFile" if sdata["database_type"] == "Flat File" else sdata["database_type"],
+                    "database_type": sdata["database_type"],
+                    "description": "",
+                    "file_options": _default_flat_file_options(skip_rows=1),
+                    "table_attributes": _default_source_table_attrs(),
+                    "fields": [],
+                }
+            else:
+                src_obj = dict(old_s)
+                if src_obj.get("database_type") != sdata["database_type"]:
+                    changes.append(f"[SOURCE MODIFIED] {sname} (database_type): {src_obj.get('database_type')!r} -> {sdata['database_type']!r}")
+                    src_obj["database_type"] = sdata["database_type"]
 
-    # Sync Expression / Transformation tab edits back into mapping.transformations
-    if xlsx_extra and xlsx_extra.get("transformations"):
-        for tr in stm.get("mapping", {}).get("transformations", []):
-            tr_edits = xlsx_extra["transformations"].get(tr.get("name", ""))
-            if not tr_edits:
-                continue
-            ports = tr.get("ports", [])
-            port_iter = ports.values() if isinstance(ports, dict) else ports
-            for p in port_iter:
-                pe = tr_edits.get(p.get("name", ""))
-                if not pe:
-                    continue
-                for k in ("port_type", "datatype", "precision", "scale", "expression", "default_value"):
-                    if str(p.get(k, "") or "") != str(pe.get(k, "") or ""):
-                        changes.append(f"[TRANSFORM] {tr['name']}.{p['name']} ({k}): {p.get(k, '')!r} -> {pe.get(k, '')!r}")
-                        p[k] = pe[k]
+            offset = 0
+            old_s_fields = {f.get("name"): f for f in (old_s.get("fields", []) if old_s else [])}
+            built_fields: list[dict[str, Any]] = []
+            for f in sdata["fields"]:
+                of = old_s_fields.get(f["name"])
+                field_dict = {
+                    "field_number": f["field_number"],
+                    "name": f["name"],
+                    "datatype": f["datatype"],
+                    "precision": f["precision"],
+                    "scale": f["scale"],
+                    "length": of.get("length", f["precision"]) if of else f["precision"],
+                    "offset": of.get("offset", offset) if of else offset,
+                    "nullable": f["nullable"],
+                    "key_type": f["key_type"],
+                }
+                offset += field_dict["length"]
+                if old_s is not None:
+                    if of is None:
+                        changes.append(f"[SOURCE FIELD ADDED] {sname}.{f['name']}")
+                    else:
+                        for attr in ("datatype", "precision", "scale", "nullable", "key_type"):
+                            if str(of.get(attr)) != str(field_dict.get(attr)):
+                                changes.append(f"[SOURCE MODIFIED] {sname}.{f['name']} ({attr}): {of.get(attr)!r} -> {field_dict.get(attr)!r}")
+                built_fields.append(field_dict)
+            if old_s is not None:
+                new_sf_names = {f["name"] for f in built_fields}
+                for old_fn in old_s_fields:
+                    if old_fn not in new_sf_names:
+                        changes.append(f"[SOURCE FIELD REMOVED] {sname}.{old_fn}")
+            src_obj["fields"] = built_fields
+            new_sources.append(src_obj)
+
+        for old_sname in old_sources:
+            if old_sname not in xlsx_extra["sources"]:
+                changes.append(f"[SOURCE REMOVED] {old_sname}")
+                topology_changed = True
+        stm["sources"] = new_sources
+
+    # 3. Targets full replace (when Targets tab is present) or derive from field_mappings
+    old_targets = {t.get("name", ""): t for t in stm.get("targets", [])}
+    if xlsx_extra and "Targets" in present_sheets and (xlsx_extra["targets"] or allow_empty):
+        new_targets: list[dict[str, Any]] = []
+        for idx_t, (tname, tdata) in enumerate(xlsx_extra["targets"].items(), start=1):
+            old_t = old_targets.get(tname)
+            if old_t is None:
+                changes.append(f"[TARGET ADDED] {tname} ({len(tdata['fields'])} fields)")
+                topology_changed = True
+                tgt_obj: dict[str, Any] = {
+                    "id": f"TGT_{idx_t}",
+                    "name": tname,
+                    "database_type": tdata["database_type"],
+                    "description": "",
+                    "file_options": _default_flat_file_options(skip_rows=0),
+                    "table_attributes": _default_target_table_attrs(),
+                    "fields": [],
+                }
+            else:
+                tgt_obj = dict(old_t)
+            old_t_fields = {f.get("name"): f for f in (old_t.get("fields", []) if old_t else [])}
+            built_tf: list[dict[str, Any]] = []
+            for fname, xt in tdata["fields"].items():
+                old_f = old_t_fields.get(fname)
+                f_dict = {
+                    "field_number": xt["field_number"],
+                    "name": fname,
+                    "datatype": xt["datatype"],
+                    "precision": xt["precision"],
+                    "scale": xt["scale"],
+                    "nullable": xt["nullable"],
+                    "key_type": xt["key_type"] or (old_f.get("key_type", "NOT A KEY") if old_f else "NOT A KEY"),
+                }
+                if old_t is not None:
+                    if old_f is None:
+                        changes.append(f"[TARGET FIELD ADDED] {tname}.{fname}")
+                    else:
+                        for attr in ("datatype", "precision", "scale", "nullable", "key_type"):
+                            if str(old_f.get(attr) if old_f.get(attr) is not None else "") != str(f_dict.get(attr) if f_dict.get(attr) is not None else ""):
+                                changes.append(f"[TARGET] {tname}.{fname} ({attr}): {old_f.get(attr)!r} -> {f_dict.get(attr)!r}")
+                built_tf.append(f_dict)
+            if old_t is not None:
+                for old_fn in old_t_fields:
+                    if old_fn not in tdata["fields"]:
+                        changes.append(f"[TARGET FIELD REMOVED] {tname}.{old_fn}")
+            tgt_obj["fields"] = built_tf
+            new_targets.append(tgt_obj)
+        for old_tname in old_targets:
+            if old_tname not in xlsx_extra["targets"]:
+                changes.append(f"[TARGET REMOVED] {old_tname}")
+                topology_changed = True
+        stm["targets"] = new_targets
+    else:
+        # Fallback when syncing from CSV or XLSX without Targets tab
+        tgt_fields_by_obj: dict[str, list[dict]] = {}
+        for fm in new_fms:
+            t = fm["target"]
+            if t["object"] and t["field"]:
+                lst = tgt_fields_by_obj.setdefault(t["object"], [])
+                if not any(x["name"] == t["field"] for x in lst):
+                    lst.append(
+                        {
+                            "field_number": len(lst) + 1,
+                            "name": t["field"],
+                            "datatype": t["datatype"],
+                            "precision": t["precision"],
+                            "scale": t["scale"],
+                            "nullable": t["nullable"],
+                            "key_type": "NOT A KEY",
+                        }
+                    )
+        for tgt_def in stm.get("targets", []):
+            tname = tgt_def.get("name", "")
+            if tname in tgt_fields_by_obj:
+                old_fields_map = {f["name"]: f for f in tgt_def.get("fields", [])}
+                for f in tgt_fields_by_obj[tname]:
+                    old_f = old_fields_map.get(f["name"])
+                    if old_f:
+                        f["key_type"] = old_f.get("key_type", "NOT A KEY")
+                tgt_def["fields"] = tgt_fields_by_obj[tname]
+
+    # 4. Transformations full replace (when Transformations tab is present)
+    if xlsx_extra and "Transformations" in present_sheets and (xlsx_extra["transformations"] or allow_empty):
+        mapping_node = stm.setdefault("mapping", {})
+        old_trs = {t.get("name", ""): t for t in mapping_node.get("transformations", [])}
+        new_trs: list[dict[str, Any]] = []
+
+        for tr_name, tr_data in xlsx_extra["transformations"].items():
+            old_tr = old_trs.get(tr_name)
+            if old_tr is None:
+                changes.append(f"[TRANSFORM ADDED] {tr_name} ({tr_data['type'] or 'Transformation'}, {len(tr_data['ports'])} ports)")
+                topology_changed = True
+                merged_attrs: dict[str, Any] = {}
+                new_tr: dict[str, Any] = {
+                    "name": tr_name,
+                    "type": tr_data["type"],
+                    "reusable": tr_data["reusable"],
+                    "attributes": merged_attrs,
+                    "ports": [],
+                }
+            else:
+                new_tr = dict(old_tr)
+                if tr_data["type"] and new_tr.get("type") != tr_data["type"]:
+                    changes.append(f"[TRANSFORM] {tr_name} (type): {new_tr.get('type')!r} -> {tr_data['type']!r}")
+                    new_tr["type"] = tr_data["type"]
+                merged_attrs = dict(old_tr.get("attributes") or {})
+                new_tr["attributes"] = merged_attrs
+
+            # Merge parsed Key Attributes (preserve existing attributes not overwritten in Excel)
+            for ak, av in tr_data["attributes"].items():
+                if ak == "associated_source_instance":
+                    old_assoc = new_tr.get("associated_source_instance", "")
+                    if str(old_assoc) != str(av):
+                        if old_tr is not None:
+                            changes.append(f"[TRANSFORM ATTR] {tr_name}.associated_source_instance: {old_assoc!r} -> {av!r}")
+                        new_tr["associated_source_instance"] = av
+                        topology_changed = True
+                else:
+                    old_av = merged_attrs.get(ak)
+                    if str(old_av if old_av is not None else "") != str(av):
+                        if old_tr is not None:
+                            changes.append(f"[TRANSFORM ATTR] {tr_name}.{ak}: {old_av!r} -> {av!r}")
+                        merged_attrs[ak] = av
+
+            # Replace ports list for this transformation
+            old_ports_raw = old_tr.get("ports", []) if old_tr else []
+            old_ports_iter = old_ports_raw.values() if isinstance(old_ports_raw, dict) else old_ports_raw
+            old_ports_map = {p.get("name"): p for p in old_ports_iter if p.get("name")}
+            new_ports: list[dict[str, Any]] = []
+            for p_name, pe in tr_data["ports"].items():
+                old_p = old_ports_map.get(p_name)
+                if old_tr is not None:
+                    if old_p is None:
+                        changes.append(f"[PORT ADDED] {tr_name}.{p_name} ({pe['port_type']} {pe['datatype']}({pe['precision']},{pe['scale']}))")
+                    else:
+                        for k in ("port_type", "datatype", "precision", "scale", "expression", "default_value"):
+                            if str(old_p.get(k, "") or "") != str(pe.get(k, "") or ""):
+                                changes.append(f"[TRANSFORM] {tr_name}.{p_name} ({k}): {old_p.get(k, '')!r} -> {pe.get(k, '')!r}")
+                port_entry: dict[str, Any] = {
+                    "name": p_name,
+                    "datatype": pe["datatype"],
+                    "precision": pe["precision"],
+                    "scale": pe["scale"],
+                    "port_type": pe["port_type"],
+                }
+                if pe["expression"] or (old_p and "expression" in old_p):
+                    port_entry["expression"] = pe["expression"]
+                if pe["default_value"] or (old_p and "default_value" in old_p):
+                    port_entry["default_value"] = pe["default_value"]
+                new_ports.append(port_entry)
+
+            if old_tr is not None:
+                for old_pn in old_ports_map:
+                    if old_pn not in tr_data["ports"]:
+                        changes.append(f"[PORT REMOVED] {tr_name}.{old_pn}")
+
+            new_tr["ports"] = new_ports
+            new_trs.append(new_tr)
+
+        for old_tname in old_trs:
+            if old_tname not in xlsx_extra["transformations"]:
+                changes.append(f"[TRANSFORM REMOVED] {old_tname}")
+                topology_changed = True
+
+        mapping_node["transformations"] = new_trs
+
+    # 5. Connectors full replace (when Connectors tab is present)
+    if xlsx_extra and "Connectors" in present_sheets and (xlsx_extra["connectors"] or allow_empty):
+        mapping_node = stm.setdefault("mapping", {})
+        old_conns = mapping_node.get("connectors", [])
+        old_conn_set = {(c.get("from_instance", ""), c.get("from_field", ""), c.get("to_instance", ""), c.get("to_field", "")) for c in old_conns}
+        new_conn_set = {(c["from_instance"], c["from_field"], c["to_instance"], c["to_field"]) for c in xlsx_extra["connectors"]}
+        for added in sorted(new_conn_set - old_conn_set):
+            changes.append(f"[CONNECTOR ADDED] {added[0]}.{added[1]} -> {added[2]}.{added[3]}")
+        for removed in sorted(old_conn_set - new_conn_set):
+            changes.append(f"[CONNECTOR REMOVED] {removed[0]}.{removed[1]} -> {removed[2]}.{removed[3]}")
+        mapping_node["connectors"] = xlsx_extra["connectors"]
+
+    # 6. Auto-rebuild mapping.instances whenever topology changes
+    if topology_changed:
+        stm.setdefault("mapping", {})["instances"] = rebuild_instances(stm)
 
     if changes:
         stm.setdefault("metadata", {})["last_synced_from_human_edit"] = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -406,7 +822,7 @@ def main() -> int:
     ap.add_argument("--dir", "-d", required=True, help="Mapping STM directory containing stm.yaml")
     ap.add_argument("--source", "-s", choices=["auto", "xlsx", "csv"], default="auto")
     ap.add_argument("--dry-run", action="store_true", help="Print detected diff without writing files")
-    ap.add_argument("--allow-empty", action="store_true", help="Allow syncing 0 field mapping rows (clears field_mappings)")
+    ap.add_argument("--allow-empty", action="store_true", help="Allow syncing 0 rows (clears existing sections)")
     args = ap.parse_args()
 
     mapping_dir = Path(args.dir).resolve()
@@ -455,10 +871,11 @@ def main() -> int:
             )
             return 1
 
-        changes = diff_and_apply(stm, edited_rows, xlsx_extra=xlsx_extra)
+        changes = diff_and_apply(stm, edited_rows, xlsx_extra=xlsx_extra, allow_empty=args.allow_empty)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+
     if not changes:
         print("NO_DIFF: Edited file matches stm.yaml content.")
         return 0
