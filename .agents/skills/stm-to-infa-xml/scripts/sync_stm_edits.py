@@ -16,17 +16,30 @@ import csv
 import datetime as dt
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 import openpyxl
 import yaml
 
 
-def safe_int(val, default: int = 0) -> int:
+def safe_int(val, default: int = 0, min_value: int | None = 0) -> int:
     try:
-        return int(val) if val not in (None, "") else default
+        if val in (None, ""):
+            return default
+        parsed = int(val)
     except (TypeError, ValueError):
         return default
+    if min_value is not None and parsed < min_value:
+        print(f"WARNING: Negative integer {parsed} rejected; using default {default}.", file=sys.stderr)
+        return default
+    return parsed
+
+
+def safe_int_optional(val, min_value: int | None = 0) -> int | None:
+    if val in (None, ""):
+        return None
+    return safe_int(val, default=0, min_value=min_value)
 
 
 def as_bool_yes(val, default: bool = True) -> bool:
@@ -74,8 +87,8 @@ def read_csv_rows(csv_path: Path) -> list[dict]:
                     "intermediate_object": (r.get("intermediate_object") or "").strip(),
                     "intermediate_port": (r.get("intermediate_port") or "").strip(),
                     "intermediate_datatype": (r.get("intermediate_datatype") or "").strip(),
-                    "intermediate_precision": safe_int(r.get("intermediate_precision")),
-                    "intermediate_scale": safe_int(r.get("intermediate_scale")),
+                    "intermediate_precision": safe_int_optional(r.get("intermediate_precision")),
+                    "intermediate_scale": safe_int_optional(r.get("intermediate_scale")),
                     "target_object": (r.get("target_object") or "").strip(),
                     "target_field": (r.get("target_field") or "").strip(),
                     "target_datatype": (r.get("target_datatype") or "").strip(),
@@ -90,8 +103,23 @@ def read_csv_rows(csv_path: Path) -> list[dict]:
     return [r for r in rows if r["rule_id"] or r["target_field"]]
 
 
+def _make_cell_getter(headers: list[str]):
+    idx = {h: i for i, h in enumerate(headers)}
+
+    def cell(row, *names, default=""):
+        for n in names:
+            if n in idx and idx[n] < len(row):
+                return row[idx[n]]
+        return default
+
+    return idx, cell
+
+
 def read_xlsx_data(xlsx_path: Path) -> dict:
-    wb = openpyxl.load_workbook(xlsx_path, data_only=True)
+    try:
+        wb = openpyxl.load_workbook(xlsx_path, data_only=True)
+    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        raise ValueError(f"Cannot read Excel workbook '{xlsx_path.name}': {exc}") from exc
     result: dict = {"field_mappings": [], "targets": {}, "sources": {}, "transformations": {}}
 
     if "Field Mapping" in wb.sheetnames:
@@ -99,13 +127,7 @@ def read_xlsx_data(xlsx_path: Path) -> dict:
         raw_rows = list(ws.iter_rows(values_only=True))
         if raw_rows:
             headers = [str(h or "").strip().lower() for h in raw_rows[0]]
-            idx = {h: i for i, h in enumerate(headers)}
-
-            def cell(row, *names):
-                for n in names:
-                    if n in idx and idx[n] < len(row):
-                        return row[idx[n]]
-                return ""
+            _, cell = _make_cell_getter(headers)
 
             for row in raw_rows[1:]:
                 if not any(row):
@@ -138,21 +160,25 @@ def read_xlsx_data(xlsx_path: Path) -> dict:
         raw_rows = list(ws.iter_rows(values_only=True))
         if raw_rows:
             headers = [str(h or "").strip().lower() for h in raw_rows[0]]
-            idx = {h: i for i, h in enumerate(headers)}
+            idx, cell = _make_cell_getter(headers)
+            has_tgt = ("target name" in idx) or ("target_name" in idx)
+            has_fld = ("field name" in idx) or ("field_name" in idx)
+            if not (has_tgt and has_fld):
+                raise ValueError("Targets sheet missing required headers ('Target Name' and 'Field Name').")
             for row in raw_rows[1:]:
                 if not any(row):
                     continue
-                t_name = str(row[idx.get("target name", 0)] or "").strip()
-                f_name = str(row[idx.get("field name", 3)] or "").strip()
+                t_name = str(cell(row, "target name", "target_name") or "").strip()
+                f_name = str(cell(row, "field name", "field_name") or "").strip()
                 if t_name and f_name:
                     result["targets"].setdefault(t_name, {})[f_name] = {
-                        "field_number": safe_int(row[idx.get("field #", 2)], 0),
+                        "field_number": safe_int(cell(row, "field #", "field_number", default=0), 0),
                         "name": f_name,
-                        "datatype": str(row[idx.get("datatype", 4)] or "").strip(),
-                        "precision": safe_int(row[idx.get("precision", 5)]),
-                        "scale": safe_int(row[idx.get("scale", 6)]),
-                        "nullable": as_bool_yes(row[idx.get("nullable", 7)], True),
-                        "key_type": str(row[idx.get("key type", 8)] or "NOT A KEY").strip(),
+                        "datatype": str(cell(row, "datatype") or "").strip(),
+                        "precision": safe_int(cell(row, "precision")),
+                        "scale": safe_int(cell(row, "scale")),
+                        "nullable": as_bool_yes(cell(row, "nullable"), True),
+                        "key_type": str(cell(row, "key type", "key_type") or "NOT A KEY").strip(),
                     }
 
     if "Transformations" in wb.sheetnames:
@@ -160,20 +186,24 @@ def read_xlsx_data(xlsx_path: Path) -> dict:
         raw_rows = list(ws.iter_rows(values_only=True))
         if raw_rows:
             headers = [str(h or "").strip().lower() for h in raw_rows[0]]
-            idx = {h: i for i, h in enumerate(headers)}
+            idx, cell = _make_cell_getter(headers)
+            has_tr = "transformation" in idx
+            has_port = ("port name" in idx) or ("port_name" in idx)
+            if not (has_tr and has_port):
+                raise ValueError("Transformations sheet missing required headers ('Transformation' and 'Port Name').")
             for row in raw_rows[1:]:
                 if not any(row):
                     continue
-                tr_name = str(row[idx.get("transformation", 0)] or "").strip()
-                p_name = str(row[idx.get("port name", 3)] or "").strip()
+                tr_name = str(cell(row, "transformation") or "").strip()
+                p_name = str(cell(row, "port name", "port_name") or "").strip()
                 if tr_name and p_name:
                     result["transformations"].setdefault(tr_name, {})[p_name] = {
-                        "port_type": str(row[idx.get("port type", 4)] or "").strip(),
-                        "datatype": str(row[idx.get("datatype", 5)] or "").strip(),
-                        "precision": safe_int(row[idx.get("precision", 6)]),
-                        "scale": safe_int(row[idx.get("scale", 7)]),
-                        "expression": str(row[idx.get("expression", 8)] or "").strip(),
-                        "default_value": str(row[idx.get("default value", 9)] or "").strip(),
+                        "port_type": str(cell(row, "port type", "port_type") or "").strip(),
+                        "datatype": str(cell(row, "datatype") or "").strip(),
+                        "precision": safe_int(cell(row, "precision")),
+                        "scale": safe_int(cell(row, "scale")),
+                        "expression": str(cell(row, "expression") or "").strip(),
+                        "default_value": str(cell(row, "default value", "default_value") or "").strip(),
                     }
 
     return result
@@ -182,16 +212,22 @@ def read_xlsx_data(xlsx_path: Path) -> dict:
 def diff_and_apply(stm: dict, edited_rows: list[dict], xlsx_extra: dict | None = None) -> list[str]:
     changes: list[str] = []
     old_by_id = {r.get("rule_id"): r for r in stm.get("field_mappings", [])}
+    seen_ids: set[str] = set()
     new_fms: list[dict] = []
 
     for r in edited_rows:
         rid = r["rule_id"] or f"FM-{len(new_fms) + 1:03d}"
+        if rid in seen_ids:
+            raise ValueError(f"Duplicate rule_id detected: '{rid}'. Each row must have a unique rule_id.")
+        seen_ids.add(rid)
         old = old_by_id.get(rid)
         inter_obj = r.get("intermediate_object") or (old.get("intermediate", {}).get("object", "") if old else "")
         inter_port = r.get("intermediate_port") or (old.get("intermediate", {}).get("port", "") if old else "")
         inter_dt = r.get("intermediate_datatype") or (old.get("intermediate", {}).get("datatype", "") if old else "")
-        inter_prec = r.get("intermediate_precision") or (old.get("intermediate", {}).get("precision", 0) if old else 0)
-        inter_scale = r.get("intermediate_scale") if r.get("intermediate_scale") is not None else (old.get("intermediate", {}).get("scale", 0) if old else 0)
+        raw_inter_prec = r.get("intermediate_precision")
+        inter_prec = raw_inter_prec if raw_inter_prec is not None else (old.get("intermediate", {}).get("precision", 0) if old else 0)
+        raw_inter_scale = r.get("intermediate_scale")
+        inter_scale = raw_inter_scale if raw_inter_scale is not None else (old.get("intermediate", {}).get("scale", 0) if old else 0)
 
         new_fm = {
             "rule_id": rid,
@@ -226,15 +262,22 @@ def diff_and_apply(stm: dict, edited_rows: list[dict], xlsx_extra: dict | None =
         if old is None:
             changes.append(f"[ADDED] {rid}: {r['source_object']}.{r['source_field']} -> {r['target_object']}.{r['target_field']} ({r['transformation_type']}: {r['expression']})")
         else:
+            old_src = old.get("source", {})
+            old_inter = old.get("intermediate", {})
+            old_tgt = old.get("target", {})
             for label, ov, nv in [
-                ("source_field", f"{old['source'].get('object')}.{old['source'].get('field')}", f"{r['source_object']}.{r['source_field']}"),
-                ("target_field", f"{old['target'].get('object')}.{old['target'].get('field')}", f"{r['target_object']}.{r['target_field']}"),
-                ("target_type", f"{old['target'].get('datatype')}({old['target'].get('precision')},{old['target'].get('scale')})", f"{r['target_datatype']}({r['target_precision']},{r['target_scale']})"),
+                ("source_field", f"{old_src.get('object')}.{old_src.get('field')}", f"{r['source_object']}.{r['source_field']}"),
+                ("source_type", f"{old_src.get('datatype')}({old_src.get('precision')},{old_src.get('scale')})", f"{r['source_datatype']}({r['source_precision']},{r['source_scale']})"),
+                ("source_nullable", old_src.get("nullable"), r["source_nullable"]),
+                ("intermediate", f"{old_inter.get('object')}.{old_inter.get('port')} {old_inter.get('datatype')}({old_inter.get('precision')},{old_inter.get('scale')})", f"{inter_obj}.{inter_port} {inter_dt}({inter_prec},{inter_scale})"),
+                ("target_field", f"{old_tgt.get('object')}.{old_tgt.get('field')}", f"{r['target_object']}.{r['target_field']}"),
+                ("target_type", f"{old_tgt.get('datatype')}({old_tgt.get('precision')},{old_tgt.get('scale')})", f"{r['target_datatype']}({r['target_precision']},{r['target_scale']})"),
+                ("target_nullable", old_tgt.get("nullable"), r["target_nullable"]),
                 ("transformation_type", old.get("transformation_type"), r["transformation_type"]),
                 ("expression", old.get("expression"), r["expression"]),
                 ("business_rule", old.get("business_rule"), r["business_rule"]),
             ]:
-                if str(ov or "") != str(nv or ""):
+                if str(ov if ov is not None else "") != str(nv if nv is not None else ""):
                     changes.append(f"[MODIFIED] {rid} ({label}): {ov!r} -> {nv!r}")
         new_fms.append(new_fm)
 
@@ -266,18 +309,20 @@ def diff_and_apply(stm: dict, edited_rows: list[dict], xlsx_extra: dict | None =
     for tgt_def in stm.get("targets", []):
         tname = tgt_def.get("name", "")
         if tname in tgt_fields_by_obj:
-            old_keys = {f["name"]: f.get("key_type", "NOT A KEY") for f in tgt_def.get("fields", [])}
+            old_fields_map = {f["name"]: f for f in tgt_def.get("fields", [])}
             for f in tgt_fields_by_obj[tname]:
-                if f["name"] in old_keys:
-                    f["key_type"] = old_keys[f["name"]]
+                old_f = old_fields_map.get(f["name"])
+                if old_f:
+                    f["key_type"] = old_f.get("key_type", "NOT A KEY")
                 if xlsx_extra and tname in xlsx_extra.get("targets", {}) and f["name"] in xlsx_extra["targets"][tname]:
                     xt = xlsx_extra["targets"][tname][f["name"]]
                     if xt["datatype"]:
-                        f["datatype"] = xt["datatype"]
-                        f["precision"] = xt["precision"]
-                        f["scale"] = xt["scale"]
-                        f["nullable"] = xt["nullable"]
-                        f["key_type"] = xt["key_type"] or f["key_type"]
+                        for attr in ("datatype", "precision", "scale", "nullable", "key_type"):
+                            new_val = xt[attr] or f[attr] if attr == "key_type" else xt[attr]
+                            old_val = old_f.get(attr) if old_f else f.get(attr)
+                            if str(old_val if old_val is not None else "") != str(new_val if new_val is not None else ""):
+                                changes.append(f"[TARGET] {tname}.{f['name']} ({attr}): {old_val!r} -> {new_val!r}")
+                            f[attr] = new_val
             tgt_def["fields"] = tgt_fields_by_obj[tname]
 
     # Sync Expression / Transformation tab edits back into mapping.transformations
@@ -292,7 +337,7 @@ def diff_and_apply(stm: dict, edited_rows: list[dict], xlsx_extra: dict | None =
                 pe = tr_edits.get(p.get("name", ""))
                 if not pe:
                     continue
-                for k in ("datatype", "precision", "scale", "expression", "default_value"):
+                for k in ("port_type", "datatype", "precision", "scale", "expression", "default_value"):
                     if str(p.get(k, "") or "") != str(pe.get(k, "") or ""):
                         changes.append(f"[TRANSFORM] {tr['name']}.{p['name']} ({k}): {p.get(k, '')!r} -> {pe.get(k, '')!r}")
                         p[k] = pe[k]
@@ -361,6 +406,7 @@ def main() -> int:
     ap.add_argument("--dir", "-d", required=True, help="Mapping STM directory containing stm.yaml")
     ap.add_argument("--source", "-s", choices=["auto", "xlsx", "csv"], default="auto")
     ap.add_argument("--dry-run", action="store_true", help="Print detected diff without writing files")
+    ap.add_argument("--allow-empty", action="store_true", help="Allow syncing 0 field mapping rows (clears field_mappings)")
     args = ap.parse_args()
 
     mapping_dir = Path(args.dir).resolve()
@@ -370,7 +416,14 @@ def main() -> int:
         print(f"ERROR: stm.yaml not found in {mapping_dir}", file=sys.stderr)
         return 1
 
-    stm = yaml.safe_load(stm_path.read_text(encoding="utf-8"))
+    try:
+        stm = yaml.safe_load(stm_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        print(f"ERROR: Invalid YAML in {stm_path.name}: {exc}", file=sys.stderr)
+        return 1
+    if not isinstance(stm, dict) or not stm:
+        print(f"ERROR: {stm_path.name} is empty or root element is not a mapping object.", file=sys.stderr)
+        return 1
     mapping_name = stm.get("mapping", {}).get("name", mapping_dir.name)
     xlsx_path = find_xlsx(mapping_dir, mapping_name)
 
@@ -380,21 +433,32 @@ def main() -> int:
         return 0
 
     xlsx_extra = None
-    if src_mode == "xlsx":
-        if not xlsx_path or not xlsx_path.exists():
-            print("ERROR: No STM_*.xlsx found to sync from.", file=sys.stderr)
-            return 1
-        xlsx_extra = read_xlsx_data(xlsx_path)
-        edited_rows = xlsx_extra["field_mappings"]
-        print(f"Sync source: {xlsx_path.name}")
-    else:
-        if not csv_path.exists():
-            print("ERROR: field_mapping.csv not found.", file=sys.stderr)
-            return 1
-        edited_rows = read_csv_rows(csv_path)
-        print(f"Sync source: {csv_path.name}")
+    try:
+        if src_mode == "xlsx":
+            if not xlsx_path or not xlsx_path.exists():
+                print("ERROR: No STM_*.xlsx found to sync from.", file=sys.stderr)
+                return 1
+            xlsx_extra = read_xlsx_data(xlsx_path)
+            edited_rows = xlsx_extra["field_mappings"]
+            print(f"Sync source: {xlsx_path.name}")
+        else:
+            if not csv_path.exists():
+                print("ERROR: field_mapping.csv not found.", file=sys.stderr)
+                return 1
+            edited_rows = read_csv_rows(csv_path)
+            print(f"Sync source: {csv_path.name}")
 
-    changes = diff_and_apply(stm, edited_rows, xlsx_extra=xlsx_extra)
+        if not edited_rows and not args.allow_empty:
+            print(
+                "ERROR: Refusing to wipe all field_mappings (0 valid data rows found). Pass --allow-empty to override.",
+                file=sys.stderr,
+            )
+            return 1
+
+        changes = diff_and_apply(stm, edited_rows, xlsx_extra=xlsx_extra)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
     if not changes:
         print("NO_DIFF: Edited file matches stm.yaml content.")
         return 0
