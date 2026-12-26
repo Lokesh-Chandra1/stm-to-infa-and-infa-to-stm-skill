@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -30,8 +31,25 @@ from typing import Any
 
 import yaml
 
-DEFAULT_POWRMART_DTD = "D:/Informatica/10.4.0/server/bin/powrmart.dtd"
-DEFAULT_IMPCNTL_DTD = "D:/Informatica/10.4.0/server/bin/impcntl.dtd"
+# Environment overrides (all optional). Resolution order for DTD paths:
+# INFA_POWRMART_DTD / INFA_IMPCNTL_DTD > stm.yaml environment.dtd_paths >
+# $INFA_HOME/server/bin/<file> > legacy author-lab default below.
+# INFA_DOMAIN / INFA_REPO / INFA_IS, when set, override stm.yaml for
+# domain, repository service, and Integration Service names.
+LEGACY_INFA_HOME = "D:/Informatica/10.4.0"  # author's lab install (10.4.1)
+
+
+def _default_dtd(env_var: str, filename: str) -> str:
+    explicit = os.environ.get(env_var, "").strip()
+    if explicit:
+        return explicit
+    infa_home = os.environ.get("INFA_HOME", "").strip().replace("\\", "/").rstrip("/")
+    base = infa_home or LEGACY_INFA_HOME
+    return f"{base}/server/bin/{filename}"
+
+
+def _env_or(env_var: str, fallback: str) -> str:
+    return os.environ.get(env_var, "").strip() or fallback
 
 
 def _yes_no(val: Any, default: bool = False) -> str:
@@ -248,21 +266,19 @@ def generate_powercenter_xml(stm: dict[str, Any]) -> tuple[str, str]:
     env = stm.get("environment", {})
     repo = env.get("repository", {})
     dtd_paths = env.get("dtd_paths", {})
-    powrmart_dtd = dtd_paths.get("powrmart") or DEFAULT_POWRMART_DTD
-    impcntl_dtd = dtd_paths.get("impcntl") or DEFAULT_IMPCNTL_DTD
+    powrmart_dtd = os.environ.get("INFA_POWRMART_DTD", "").strip() or dtd_paths.get("powrmart") or _default_dtd("INFA_POWRMART_DTD", "powrmart.dtd")
+    impcntl_dtd = os.environ.get("INFA_IMPCNTL_DTD", "").strip() or dtd_paths.get("impcntl") or _default_dtd("INFA_IMPCNTL_DTD", "impcntl.dtd")
 
-    repo_name = repo.get("name", "PCRS")
+    repo_name = _env_or("INFA_REPO", repo.get("name") or "PCRS")
     repo_ver = str(repo.get("repository_version", "188.97"))
     ver = str(repo.get("version", "188"))
     codepage = repo.get("codepage", "UTF-8")
     dbtype = repo.get("database_type", "Oracle")
     folder_name = env.get("folder", "TEST_FOLDER")
-    domain_name = env.get("domain", "Domain_INFA")
-    is_name = (
-        env.get("integration_service", {}).get("name")
-        if isinstance(env.get("integration_service"), dict)
-        else env.get("integration_service", "IS")
-    )
+    domain_name = _env_or("INFA_DOMAIN", env.get("domain") or "Domain_INFA")
+    _is_cfg = env.get("integration_service")
+    _is_from_yaml = _is_cfg.get("name") if isinstance(_is_cfg, dict) else _is_cfg
+    is_name = _env_or("INFA_IS", _is_from_yaml or "IS")
     owner = stm.get("metadata", {}).get("owner", "Administrator")
 
     instances = _build_instances(stm)
