@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.infa-stm/schemas/stm.schema.json",
+  "title": "Informatica PowerCenter Source-to-Target Mapping (STM)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "metadata",
+    "environment",
+    "sources",
+    "targets",
+    "mapping",
+    "session",
+    "workflow",
+    "field_mappings",
+    "verification"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "metadata": {
+      "type": "object",
+      "required": ["stm_id", "title", "status", "version", "owner", "description", "created_date"],
+      "properties": {
+        "stm_id": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string", "enum": ["draft", "in_review", "approved", "verified", "deprecated"] },
+        "version": { "type": "string" },
+        "owner": { "type": "string" },
+        "description": { "type": "string" },
+        "created_date": { "type": "string" },
+        "tags": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "required": ["platform", "version", "repository", "folder", "domain", "integration_service"],
+      "properties": {
+        "platform": { "type": "string" },
+        "version": { "type": "string" },
+        "repository": { "type": "object" },
+        "folder": { "type": "string" },
+        "domain": { "type": "string" },
+        "integration_service": { "type": "object" },
+        "dtd_paths": { "type": "object" }
+      }
+    },
+    "sources": { "type": "array", "minItems": 1 },
+    "targets": { "type": "array", "minItems": 1 },
+    "mapping": {
+      "type": "object",
+      "required": ["name", "pattern", "transformations", "connectors", "target_load_order"],
+      "properties": {
+        "name": { "type": "string" },
+        "pattern": { "type": "string" },
+        "transformations": { "type": "array" },
+        "connectors": { "type": "array" },
+        "target_load_order": { "type": "array" }
+      }
+    },
+    "field_mappings": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["rule_id", "source", "target", "transformation_type", "expression"],
+        "properties": {
+          "rule_id": { "type": "string" },
+          "source": { "type": "object" },
+          "intermediate": { "type": "object" },
+          "target": { "type": "object" },
+          "transformation_type": { "type": "string" },
+          "expression": { "type": "string" },
+          "business_rule": { "type": "string" }
+        }
+      }
+    },
+    "session": { "type": "object", "required": ["name", "mapping_name"] },
+    "workflow": { "type": "object", "required": ["name", "tasks", "links"] },
+    "verification": { "type": "object", "required": ["sample_input", "expected_output", "commands"] }
+  }
+}

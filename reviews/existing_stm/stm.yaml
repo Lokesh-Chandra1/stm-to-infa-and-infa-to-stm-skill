@@ -1,0 +1,341 @@
+schema_version: 1.0.0
+metadata:
+  stm_id: STM-TEST_FOLDER-m_dummy_ff_to_ff
+  title: m_dummy_ff_to_ff
+  status: draft
+  version: 1.0.0
+  owner: Administrator
+  description: Pass-through dummy flat file to dummy flat file
+  created_date: '2026-12-26'
+  tags:
+  - reverse-engineered
+  - powercenter-xml
+environment:
+  platform: Informatica PowerCenter
+  version: 10.4.1
+  domain: Domain_INFA
+  folder: TEST_FOLDER
+  repository:
+    name: PCRS
+    database_type: Oracle
+    codepage: UTF-8
+    version: '188'
+    repository_version: '188.97'
+  integration_service:
+    name: IS
+sources:
+- name: FF_DUMMY_SRC
+  dbd_name: FlatFile
+  database_type: Flat File
+  description: Dummy CSV Source
+  flatfile:
+    CODEPAGE: MS1252
+    CONSECDELIMITERSASONE: 'NO'
+    DELIMITED: 'YES'
+    DELIMITERS: ','
+    ESCAPE_CHARACTER: ''
+    KEEPESCAPECHAR: 'NO'
+    LINESEQUENTIAL: 'NO'
+    MULTIDELIMITERSASAND: 'NO'
+    NULLCHARTYPE: ASCII
+    NULL_CHARACTER: '*'
+    PADBYTES: '1'
+    QUOTE_CHARACTER: NONE
+    REPEATABLE: 'NO'
+    ROWDELIMITER: '0'
+    SHIFTSENSITIVEDATA: 'NO'
+    SKIPROWS: '1'
+    STRIPTRAILINGBLANKS: 'NO'
+  table_attributes:
+    Base Table Name: ''
+    Search Specification: ''
+    Sort Specification: ''
+    Datetime Format: A  19 mm/dd/yyyy hh24:mi:ss
+    Thousand Separator: None
+    Decimal Separator: .
+    Add Currently Processed Flat File Name Port: 'NO'
+    Source TimeStamp: ''
+  fields:
+  - field_number: 1
+    name: ID
+    datatype: number
+    precision: 10
+    scale: 0
+    length: 10
+    offset: 0
+    nullable: true
+    key_type: NOT A KEY
+  - field_number: 2
+    name: NAME
+    datatype: string
+    precision: 50
+    scale: 0
+    length: 50
+    offset: 10
+    nullable: true
+    key_type: NOT A KEY
+  - field_number: 3
+    name: DEPT
+    datatype: string
+    precision: 50
+    scale: 0
+    length: 50
+    offset: 60
+    nullable: true
+    key_type: NOT A KEY
+targets:
+- name: FF_DUMMY_TGT
+  database_type: Flat File
+  description: Dummy CSV Target
+  flatfile:
+    CODEPAGE: MS1252
+    CONSECDELIMITERSASONE: 'NO'
+    DELIMITED: 'YES'
+    DELIMITERS: ','
+    ESCAPE_CHARACTER: ''
+    KEEPESCAPECHAR: 'NO'
+    LINESEQUENTIAL: 'NO'
+    MULTIDELIMITERSASAND: 'NO'
+    NULLCHARTYPE: ASCII
+    NULL_CHARACTER: '*'
+    PADBYTES: '1'
+    QUOTE_CHARACTER: NONE
+    REPEATABLE: 'NO'
+    ROWDELIMITER: '0'
+    SKIPROWS: '0'
+    STRIPTRAILINGBLANKS: 'NO'
+  table_attributes:
+    Datetime Format: A  19 mm/dd/yyyy hh24:mi:ss
+    Thousand Separator: None
+    Decimal Separator: .
+    Line Endings: System default
+  fields:
+  - field_number: 1
+    name: ID
+    datatype: number
+    precision: 10
+    scale: 0
+    nullable: true
+    key_type: NOT A KEY
+  - field_number: 2
+    name: NAME
+    datatype: string
+    precision: 50
+    scale: 0
+    nullable: true
+    key_type: NOT A KEY
+  - field_number: 3
+    name: DEPT
+    datatype: string
+    precision: 50
+    scale: 0
+    nullable: true
+    key_type: NOT A KEY
+mapping:
+  name: m_dummy_ff_to_ff
+  pattern: reverse_engineered
+  transformations:
+  - name: SQ_FF_DUMMY_SRC
+    type: Source Qualifier
+    reusable: false
+    description: ''
+    ports:
+      ID:
+        name: ID
+        datatype: decimal
+        precision: 10
+        scale: 0
+        port_type: INPUT/OUTPUT
+        expression: ''
+        default_value: ''
+        description: ''
+      NAME:
+        name: NAME
+        datatype: string
+        precision: 50
+        scale: 0
+        port_type: INPUT/OUTPUT
+        expression: ''
+        default_value: ''
+        description: ''
+      DEPT:
+        name: DEPT
+        datatype: string
+        precision: 50
+        scale: 0
+        port_type: INPUT/OUTPUT
+        expression: ''
+        default_value: ''
+        description: ''
+    attributes:
+      Sql Query: ''
+      User Defined Join: ''
+      Source Filter: ''
+      Number Of Sorted Ports: '0'
+      Tracing Level: Normal
+      Select Distinct: 'NO'
+      Is Partitionable: 'NO'
+      Pre SQL: ''
+      Post SQL: ''
+      Output is deterministic: 'NO'
+      Output is repeatable: Never
+  instances:
+  - instance_id: 1
+    name: FF_DUMMY_TGT
+    transformation_name: FF_DUMMY_TGT
+    transformation_type: Target Definition
+    type: TARGET
+    dbd_name: ''
+    associated_source_instance: ''
+  - instance_id: 2
+    name: FF_DUMMY_SRC
+    transformation_name: FF_DUMMY_SRC
+    transformation_type: Source Definition
+    type: SOURCE
+    dbd_name: FlatFile
+    associated_source_instance: ''
+  - instance_id: 3
+    name: SQ_FF_DUMMY_SRC
+    transformation_name: SQ_FF_DUMMY_SRC
+    transformation_type: Source Qualifier
+    type: TRANSFORMATION
+    dbd_name: ''
+    associated_source_instance: FF_DUMMY_SRC
+  connectors:
+  - from_instance: SQ_FF_DUMMY_SRC
+    from_instance_type: Source Qualifier
+    from_field: ID
+    to_instance: FF_DUMMY_TGT
+    to_instance_type: Target Definition
+    to_field: ID
+  - from_instance: SQ_FF_DUMMY_SRC
+    from_instance_type: Source Qualifier
+    from_field: NAME
+    to_instance: FF_DUMMY_TGT
+    to_instance_type: Target Definition
+    to_field: NAME
+  - from_instance: SQ_FF_DUMMY_SRC
+    from_instance_type: Source Qualifier
+    from_field: DEPT
+    to_instance: FF_DUMMY_TGT
+    to_instance_type: Target Definition
+    to_field: DEPT
+  - from_instance: FF_DUMMY_SRC
+    from_instance_type: Source Definition
+    from_field: ID
+    to_instance: SQ_FF_DUMMY_SRC
+    to_instance_type: Source Qualifier
+    to_field: ID
+  - from_instance: FF_DUMMY_SRC
+    from_instance_type: Source Definition
+    from_field: NAME
+    to_instance: SQ_FF_DUMMY_SRC
+    to_instance_type: Source Qualifier
+    to_field: NAME
+  - from_instance: FF_DUMMY_SRC
+    from_instance_type: Source Definition
+    from_field: DEPT
+    to_instance: SQ_FF_DUMMY_SRC
+    to_instance_type: Source Qualifier
+    to_field: DEPT
+  target_load_order:
+  - order: 1
+    target_instance: FF_DUMMY_TGT
+field_mappings:
+- rule_id: FM-001
+  source:
+    object: FF_DUMMY_SRC
+    field: ID
+    datatype: number
+    precision: 10
+    scale: 0
+    nullable: true
+  intermediate:
+    object: SQ_FF_DUMMY_SRC
+    port: ID
+    datatype: decimal
+    precision: 10
+    scale: 0
+  target:
+    object: FF_DUMMY_TGT
+    field: ID
+    datatype: number
+    precision: 10
+    scale: 0
+    nullable: true
+  transformation_type: DIRECT_MOVE
+  expression: ID
+  business_rule: Reverse-engineered direct_move mapping from FF_DUMMY_SRC.ID to FF_DUMMY_TGT.ID.
+- rule_id: FM-002
+  source:
+    object: FF_DUMMY_SRC
+    field: NAME
+    datatype: string
+    precision: 50
+    scale: 0
+    nullable: true
+  intermediate:
+    object: SQ_FF_DUMMY_SRC
+    port: NAME
+    datatype: string
+    precision: 50
+    scale: 0
+  target:
+    object: FF_DUMMY_TGT
+    field: NAME
+    datatype: string
+    precision: 50
+    scale: 0
+    nullable: true
+  transformation_type: DIRECT_MOVE
+  expression: NAME
+  business_rule: Reverse-engineered direct_move mapping from FF_DUMMY_SRC.NAME to FF_DUMMY_TGT.NAME.
+- rule_id: FM-003
+  source:
+    object: FF_DUMMY_SRC
+    field: DEPT
+    datatype: string
+    precision: 50
+    scale: 0
+    nullable: true
+  intermediate:
+    object: SQ_FF_DUMMY_SRC
+    port: DEPT
+    datatype: string
+    precision: 50
+    scale: 0
+  target:
+    object: FF_DUMMY_TGT
+    field: DEPT
+    datatype: string
+    precision: 50
+    scale: 0
+    nullable: true
+  transformation_type: DIRECT_MOVE
+  expression: DEPT
+  business_rule: Reverse-engineered direct_move mapping from FF_DUMMY_SRC.DEPT to FF_DUMMY_TGT.DEPT.
+session:
+  name: s_m_dummy_ff_to_ff
+  mapping_name: m_dummy_ff_to_ff
+workflow:
+  name: wf_dummy_ff_to_ff
+  tasks:
+  - name: Start
+    task_name: Start
+    type: Start
+    enabled: true
+    reusable: false
+  - name: s_m_dummy_ff_to_ff
+    task_name: s_m_dummy_ff_to_ff
+    type: Session
+    enabled: true
+    reusable: false
+  links:
+  - from: Start
+    to: s_m_dummy_ff_to_ff
+    condition: ''
+verification:
+  sample_input: ''
+  expected_output: ''
+  commands:
+    export: pmrep objectexport -n wf_dummy_ff_to_ff -o workflow -f TEST_FOLDER -m -s -b -r -u export.xml

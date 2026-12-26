@@ -1,0 +1,265 @@
+# Canonical AI/Machine-Readable Source-to-Target Mapping (STM)
+# Validated against: ../../schemas/stm.schema.json
+# Human-readable view: ./STM.md
+# Spreadsheet matrix:  ./field_mapping.csv
+# Credentials policy:  NEVER store passwords in this file.
+
+schema_version: "1.0.0"
+
+metadata:
+  stm_id: "STM-TEST-001"
+  title: "Dummy Flat File to Dummy Flat File (Pass-Through)"
+  status: "verified"
+  version: "1.0.0"
+  owner: "Administrator"
+  description: >
+    Minimal end-to-end reference mapping reading a delimited CSV source file
+    and writing it unchanged to a delimited CSV target file via a Source
+    Qualifier. Serves as the golden template for replicating STMs and
+    generating Informatica PowerCenter 10.4.1 XML.
+  created_date: "2026-12-26"
+  tags:
+    - "reference-template"
+    - "flat-file-to-flat-file"
+    - "pass-through"
+    - "smoke-test"
+
+environment:
+  platform: "Informatica PowerCenter"
+  version: "10.4.1"
+  domain: "Domain_INFA"
+  gateway_host_port: "localhost:6005"
+  folder: "TEST_FOLDER"
+  repository:
+    name: "PCRS"
+    repository_version: "188.97"
+    version: "188"
+    database_type: "Oracle"
+    codepage: "UTF-8"
+  integration_service:
+    name: "IS"
+    codepage_id: 2252
+    codepage_name: "MS1252"
+    data_movement_mode: "Unicode"
+  dtd_paths:
+    powrmart: "D:/Informatica/10.4.0/server/bin/powrmart.dtd"
+    impcntl: "D:/Informatica/10.4.0/server/bin/impcntl.dtd"
+  shared_directories:
+    source_file_dir: "$PMSourceFileDir\\"
+    target_file_dir: "$PMTargetFileDir\\"
+    session_log_dir: "$PMSessionLogDir\\"
+    workflow_log_dir: "$PMWorkflowLogDir\\"
+
+sources:
+  - id: "SRC_1"
+    name: "FF_DUMMY_SRC"
+    dbd_name: "FlatFile"
+    database_type: "Flat File"
+    description: "Dummy CSV Source"
+    file_options:
+      codepage: "MS1252"
+      delimited: true
+      delimiter: ","
+      consecutive_delimiters_as_one: false
+      quote_character: "NONE"
+      escape_character: ""
+      skip_rows: 1
+      strip_trailing_blanks: false
+      null_char_type: "ASCII"
+      null_character: "*"
+      pad_bytes: 1
+      row_delimiter: "0"
+    table_attributes:
+      datetime_format: "A  19 mm/dd/yyyy hh24:mi:ss"
+      thousand_separator: "None"
+      decimal_separator: "."
+      add_currently_processed_filename_port: false
+    fields:
+      - field_number: 1
+        name: "ID"
+        datatype: "number"
+        precision: 10
+        scale: 0
+        length: 10
+        offset: 0
+        nullable: true
+        key_type: "NOT A KEY"
+      - field_number: 2
+        name: "NAME"
+        datatype: "string"
+        precision: 50
+        scale: 0
+        length: 50
+        offset: 10
+        nullable: true
+        key_type: "NOT A KEY"
+      - field_number: 3
+        name: "DEPT"
+        datatype: "string"
+        precision: 50
+        scale: 0
+        length: 50
+        offset: 60
+        nullable: true
+        key_type: "NOT A KEY"
+
+targets:
+  - id: "TGT_1"
+    name: "FF_DUMMY_TGT"
+    database_type: "Flat File"
+    description: "Dummy CSV Target"
+    file_options:
+      codepage: "MS1252"
+      delimited: true
+      delimiter: ","
+      consecutive_delimiters_as_one: false
+      quote_character: "NONE"
+      escape_character: ""
+      skip_rows: 0
+      strip_trailing_blanks: false
+      null_char_type: "ASCII"
+      null_character: "*"
+      pad_bytes: 1
+      row_delimiter: "0"
+    table_attributes:
+      datetime_format: "A  19 mm/dd/yyyy hh24:mi:ss"
+      thousand_separator: "None"
+      decimal_separator: "."
+      line_endings: "System default"
+    fields:
+      - field_number: 1
+        name: "ID"
+        datatype: "number"
+        precision: 10
+        scale: 0
+        nullable: true
+        key_type: "NOT A KEY"
+      - field_number: 2
+        name: "NAME"
+        datatype: "string"
+        precision: 50
+        scale: 0
+        nullable: true
+        key_type: "NOT A KEY"
+      - field_number: 3
+        name: "DEPT"
+        datatype: "string"
+        precision: 50
+        scale: 0
+        nullable: true
+        key_type: "NOT A KEY"
+
+mapping:
+  name: "m_dummy_ff_to_ff"
+  description: "Pass-through dummy flat file to dummy flat file"
+  pattern: "pass_through"
+  transformations:
+    - name: "SQ_FF_DUMMY_SRC"
+      type: "Source Qualifier"
+      reusable: false
+      associated_source_instance: "FF_DUMMY_SRC"
+      attributes:
+        tracing_level: "Normal"
+        select_distinct: false
+        is_partitionable: false
+        number_of_sorted_ports: 0
+        output_is_deterministic: false
+        output_is_repeatable: "Never"
+      ports:
+        - { name: "ID", datatype: "decimal", precision: 10, scale: 0, port_type: "INPUT/OUTPUT" }
+        - { name: "NAME", datatype: "string", precision: 50, scale: 0, port_type: "INPUT/OUTPUT" }
+        - { name: "DEPT", datatype: "string", precision: 50, scale: 0, port_type: "INPUT/OUTPUT" }
+  instances:
+    - { instance_id: 1, name: "FF_DUMMY_TGT", type: "TARGET", transformation_type: "Target Definition" }
+    - { instance_id: 2, name: "FF_DUMMY_SRC", type: "SOURCE", transformation_type: "Source Definition", dbd_name: "FlatFile" }
+    - { instance_id: 3, name: "SQ_FF_DUMMY_SRC", type: "TRANSFORMATION", transformation_type: "Source Qualifier", associated_source_instance: "FF_DUMMY_SRC" }
+  connectors:
+    - { from_instance: "FF_DUMMY_SRC", from_field: "ID", to_instance: "SQ_FF_DUMMY_SRC", to_field: "ID" }
+    - { from_instance: "FF_DUMMY_SRC", from_field: "NAME", to_instance: "SQ_FF_DUMMY_SRC", to_field: "NAME" }
+    - { from_instance: "FF_DUMMY_SRC", from_field: "DEPT", to_instance: "SQ_FF_DUMMY_SRC", to_field: "DEPT" }
+    - { from_instance: "SQ_FF_DUMMY_SRC", from_field: "ID", to_instance: "FF_DUMMY_TGT", to_field: "ID" }
+    - { from_instance: "SQ_FF_DUMMY_SRC", from_field: "NAME", to_instance: "FF_DUMMY_TGT", to_field: "NAME" }
+    - { from_instance: "SQ_FF_DUMMY_SRC", from_field: "DEPT", to_instance: "FF_DUMMY_TGT", to_field: "DEPT" }
+  target_load_order:
+    - { order: 1, target_instance: "FF_DUMMY_TGT" }
+
+field_mappings:
+  - rule_id: "FM-001"
+    source: { object: "FF_DUMMY_SRC", field: "ID", datatype: "number", precision: 10, scale: 0, nullable: true }
+    intermediate: { object: "SQ_FF_DUMMY_SRC", port: "ID", datatype: "decimal", precision: 10, scale: 0 }
+    target: { object: "FF_DUMMY_TGT", field: "ID", datatype: "number", precision: 10, scale: 0, nullable: true }
+    transformation_type: "DIRECT_MOVE"
+    expression: "ID"
+    business_rule: "Pass source ID directly to target ID without modification."
+  - rule_id: "FM-002"
+    source: { object: "FF_DUMMY_SRC", field: "NAME", datatype: "string", precision: 50, scale: 0, nullable: true }
+    intermediate: { object: "SQ_FF_DUMMY_SRC", port: "NAME", datatype: "string", precision: 50, scale: 0 }
+    target: { object: "FF_DUMMY_TGT", field: "NAME", datatype: "string", precision: 50, scale: 0, nullable: true }
+    transformation_type: "DIRECT_MOVE"
+    expression: "NAME"
+    business_rule: "Pass source NAME directly to target NAME without modification."
+  - rule_id: "FM-003"
+    source: { object: "FF_DUMMY_SRC", field: "DEPT", datatype: "string", precision: 50, scale: 0, nullable: true }
+    intermediate: { object: "SQ_FF_DUMMY_SRC", port: "DEPT", datatype: "string", precision: 50, scale: 0 }
+    target: { object: "FF_DUMMY_TGT", field: "DEPT", datatype: "string", precision: 50, scale: 0, nullable: true }
+    transformation_type: "DIRECT_MOVE"
+    expression: "DEPT"
+    business_rule: "Pass source DEPT directly to target DEPT without modification."
+
+session:
+  name: "s_m_dummy_ff_to_ff"
+  mapping_name: "m_dummy_ff_to_ff"
+  reusable: false
+  sort_order: "Binary"
+  log_file_name: "s_m_dummy_ff_to_ff.log"
+  log_file_dir: "$PMSessionLogDir\\"
+  treat_source_rows_as: "Insert"
+  commit_type: "Target"
+  commit_interval: 10000
+  commit_on_eof: true
+  reader:
+    instance: "FF_DUMMY_SRC"
+    input_type: "File"
+    source_filetype: "Direct"
+    source_file_directory: "$PMSourceFileDir\\"
+    source_filename: "dummy_src.csv"
+  writer:
+    instance: "FF_DUMMY_TGT"
+    output_type: "File"
+    output_file_directory: "$PMTargetFileDir\\"
+    output_filename: "dummy_tgt.csv"
+    append_if_exists: false
+    header_options: "Output Field Names"
+    note: "PowerCenter prefixes header line with '#' when Header Options = Output Field Names."
+
+workflow:
+  name: "wf_dummy_ff_to_ff"
+  description: "Run m_dummy_ff_to_ff"
+  scheduler: { name: "Scheduler", type: "ONDEMAND", reusable: false }
+  integration_service: "IS"
+  log_file_name: "wf_dummy_ff_to_ff.log"
+  log_file_dir: "$PMWorkflowLogDir\\"
+  tasks:
+    - { name: "Start", type: "Start", enabled: true }
+    - { name: "s_m_dummy_ff_to_ff", type: "Session", enabled: true }
+  links:
+    - { from: "Start", to: "s_m_dummy_ff_to_ff", condition: "" }
+
+artifacts:
+  powercenter_xml: "artifacts/dummy_ff_to_ff.xml"
+  import_control_xml: "artifacts/import_control.xml"
+
+verification:
+  sample_input: "samples/dummy_src.csv"
+  expected_output: "samples/expected_dummy_tgt.csv"
+  expected_row_count: 3
+  last_verified_run:
+    date: "2026-12-26"
+    run_id: 2
+    import_result: "4 Processed, 0 Errors"
+    execution_result: "Execution succeeded"
+  commands:
+    connect: "pmrep connect -r PCRS -d Domain_INFA -n %INFA_USER% -x %INFA_PASS%"
+    import: "pmrep objectimport -i artifacts/dummy_ff_to_ff.xml -c artifacts/import_control.xml"
+    run: "pmcmd startworkflow -sv IS -d Domain_INFA -u %INFA_USER% -p %INFA_PASS% -f TEST_FOLDER -wait wf_dummy_ff_to_ff"
+    details: "pmcmd getworkflowdetails -sv IS -d Domain_INFA -u %INFA_USER% -p %INFA_PASS% -f TEST_FOLDER wf_dummy_ff_to_ff"
